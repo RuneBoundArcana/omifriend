@@ -11,7 +11,7 @@ from friend.brain import Brain, BrainError
 from friend.recall import recall
 from friend.server import create_app
 from friend.store import Store
-from friend.worker import Worker
+from friend.worker import Worker, in_quiet_hours
 
 STATE = {
     'userId': 'u',
@@ -176,3 +176,60 @@ def test_transcript_needs_token_and_owner_and_drops_repeats(store):
     for _ in range(2):
         assert client.post('/webhook/transcript?token=tok&uid=u', json=payload).json() == {}
     assert [line for _, line in store.heard_batch(4000, 0, force=True)] == ['User: feed the cat']
+
+
+def _page(store, claude=None, omi=None):
+    worker = Worker(store, Brain(store, 'm', claude or FakeClaude()), omi or FakeOmi())
+    app = create_app(store, worker, uid='u', token='tok', view_token='v' * 20, start_worker=False)
+    return worker, TestClient(app)
+
+
+AUTH = {'Authorization': 'Bearer ' + 'v' * 20}
+
+
+def test_private_page_needs_the_view_token(store):
+    _, client = _page(store)
+    assert client.get('/').status_code == 200 and 'adopted a cat' not in client.get('/').text
+    for path in ('/api/graph', '/api/chat'):
+        assert client.get(path).status_code == 401
+        assert client.get(path, headers={'Authorization': 'Bearer wrong'}).status_code == 401
+    assert client.post('/api/chat', json={'text': 'hi'}).status_code == 401
+    _, off = _app(store, FakeClaude(), FakeOmi())  # No view token set.
+    assert off.get('/api/graph', headers={'Authorization': 'Bearer '}).status_code == 401
+
+
+def test_map_has_bubbles_links_and_no_embeddings(store):
+    data = _page(store)[1].get('/api/graph', headers=AUTH).json()
+    assert [n['id'] for n in data['nodes']] == ['a', 'b']
+    assert data['edges'] == [['a', 'b', 'CONNECTION_TYPE_SAME_TOPIC']]
+    assert 'AAAA' not in json.dumps(data)
+
+
+def test_typed_message_is_answered_on_the_page_only(store):
+    omi = FakeOmi()
+    worker, client = _page(store, FakeClaude('Typed reply.'), omi)
+    assert client.post('/api/chat', json={'text': 'hi'}, headers=AUTH).status_code == 200
+    assert client.get('/api/chat', headers=AUTH).json()['waiting'] == ['hi']
+    worker.tick()
+    chat = client.get('/api/chat', headers=AUTH).json()
+    assert chat['waiting'] == [] and chat['messages'][-1]['text'] == 'Typed reply.'
+    assert omi.sent == []
+
+
+def test_check_in_texts_the_phone_once_after_silence(store):
+    omi = FakeOmi()
+    claude = FakeClaude(json.dumps({'say': 'How is Miso?'}))
+    worker = Worker(store, Brain(store, 'm', claude), omi, proactive=True, gap_seconds=0, check_in_hours=2)
+    store.set('last_activity', time.time() - 3 * 3600)
+    worker.tick()
+    worker.tick()
+    assert omi.sent == ['How is Miso?'] and len(claude.requests) == 1
+
+
+def test_no_unprompted_message_when_off_or_in_quiet_hours(store):
+    store.set('last_activity', 0)
+    for options in ({'proactive': False}, {'proactive': True, 'quiet_hours': (0, 24)}):
+        claude = FakeClaude()
+        Worker(store, Brain(store, 'm', claude), FakeOmi(), check_in_hours=1, **options).tick()
+        assert claude.requests == []
+    assert in_quiet_hours((22, 8), 23) and in_quiet_hours((22, 8), 3) and not in_quiet_hours((22, 8), 12)

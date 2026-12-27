@@ -1,0 +1,290 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>friend</title>
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  html, body { height: 100%; overflow: hidden; font: 15px/1.45 system-ui, sans-serif; background: #fff; color: #111; }
+  body { display: flex; flex-direction: column; }
+  header { padding: calc(10px + env(safe-area-inset-top)) 14px 8px; border-bottom: 1px solid #eee; }
+  .top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  h1 { font: 600 18px Georgia, serif; }
+  button, input { font: inherit; }
+  nav button { border: 0; background: #f2f2f4; border-radius: 16px; padding: 6px 14px; }
+  nav button.on { background: #111; color: #fff; }
+  #stats { text-align: center; font-size: 13px; font-weight: 600; margin-top: 6px; }
+  #search { width: 100%; margin-top: 8px; border: 1px solid #ddd; border-radius: 16px; padding: 6px 12px; font-size: 16px; }
+  main { flex: 1; position: relative; min-height: 0; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
+  #panel { position: absolute; left: 0; right: 0; bottom: 0; max-height: 55%; overflow: auto; background: #fff;
+           border-radius: 20px 20px 0 0; box-shadow: 0 -4px 24px #0002; padding: 16px 18px calc(18px + env(safe-area-inset-bottom)); }
+  #panel h2 { font-size: 13px; color: #666; margin-bottom: 6px; }
+  #panel h3 { font-size: 12px; color: #888; margin: 14px 0 4px; text-transform: uppercase; }
+  #panel .link { display: block; width: 100%; text-align: left; border: 0; background: #f6f6f8; border-radius: 10px; padding: 8px 10px; margin-top: 6px; }
+  #panel .link b { display: block; font-size: 12px; color: #666; }
+  #close { float: right; border: 0; background: none; font-size: 20px; }
+  #chat { position: absolute; inset: 0; display: flex; flex-direction: column; background: #f4cfe0; }
+  #log { flex: 1; overflow: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+  .m { max-width: 82%; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .m.mine { align-self: flex-end; background: #fff; border-radius: 16px; padding: 9px 13px; }
+  .m small { display: block; font-size: 11px; opacity: .5; }
+  form { display: flex; gap: 8px; padding: 10px 12px calc(10px + env(safe-area-inset-bottom)); }
+  form input { flex: 1; border: 0; border-radius: 20px; padding: 10px 14px; font-size: 16px; }
+  form button { border: 0; border-radius: 20px; padding: 0 16px; background: #111; color: #fff; }
+  [hidden] { display: none !important; }
+</style>
+<header>
+  <div class="top"><h1 id="title">friend</h1>
+    <nav><button id="tabMap" class="on">Map</button> <button id="tabChat">Chat</button></nav></div>
+  <div id="stats">Loading…</div>
+  <input id="search" type="search" placeholder="Search memories">
+</header>
+<main>
+  <canvas id="map"></canvas>
+  <div id="panel" hidden></div>
+  <div id="chat" hidden>
+    <div id="log"></div>
+    <form id="form"><input id="text" maxlength="4000" placeholder="Message" autocomplete="off"><button>Send</button></form>
+  </div>
+</main>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const token = location.hash.slice(1);
+const canvas = $('map'), ctx = canvas.getContext('2d');
+let nodes = [], edges = [], byId = new Map(), selected = null, matches = null;
+const view = { x: 0, y: 0, k: 1 };
+let heat = 1, fitted = false, touched = false;
+
+async function api(path, body) {
+  const response = await fetch(path, {
+    method: body ? 'POST' : 'GET', cache: 'no-store',
+    headers: { Authorization: 'Bearer ' + token },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (!response.ok) throw new Error(response.status === 401 ? 'Open this page with your private link.' : 'Error ' + response.status);
+  return response.json();
+}
+
+// Text from memories is only ever set as textContent: it comes from overheard speech.
+function el(tag, text, className) {
+  const node = document.createElement(tag);
+  if (text !== undefined) node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+
+function ago(iso) {
+  const then = Date.parse(iso);
+  if (!then) return 'at an unknown time';
+  const minutes = Math.max(0, Math.floor((Date.now() - then) / 60000));
+  const plural = (n, word) => n + ' ' + word + (n === 1 ? '' : 's');
+  if (minutes < 60) return plural(minutes, 'minute') + ' ago';
+  if (minutes < 1440) return plural(Math.floor(minutes / 60), 'hour') + ' ago';
+  const days = Math.floor(minutes / 1440);
+  if (days < 7) return plural(days, 'day') + ' ago';
+  const rest = days % 7;
+  return plural(Math.floor(days / 7), 'week') + (rest ? ' and ' + plural(rest, 'day') : '') + ' ago';
+}
+
+function load(data) {
+  $('title').textContent = document.title = data.name + (data.created ? ' · since ' + new Date(data.created).toLocaleDateString() : '');
+  nodes = data.nodes.map((n, i) => {
+    const angle = i * 2.39996, radius = 14 * Math.sqrt(i);
+    return { ...n, x: radius * Math.cos(angle), y: radius * Math.sin(angle), vx: 0, vy: 0, links: [] };
+  });
+  byId = new Map(nodes.map(n => [n.id, n]));
+  edges = [];
+  for (const [from, to, type] of data.edges) {
+    const a = byId.get(from), b = byId.get(to);
+    if (!a || !b) continue;
+    edges.push([a, b]);
+    a.links.push({ other: b, type, out: true });
+    b.links.push({ other: a, type, out: false });
+  }
+  $('stats').textContent = nodes.length.toLocaleString() + ' memories · ' + edges.length.toLocaleString() + ' connections';
+  resize();
+  requestAnimationFrame(frame);
+}
+
+// Force layout. Repulsion only looks at nearby grid cells, which keeps thousands of bubbles smooth.
+function step() {
+  const size = 90, grid = new Map();
+  const key = (x, y) => x * 100003 + y;
+  for (const n of nodes) {
+    n.cx = Math.floor(n.x / size); n.cy = Math.floor(n.y / size);
+    const k = key(n.cx, n.cy);
+    if (!grid.has(k)) grid.set(k, []);
+    grid.get(k).push(n);
+  }
+  for (const n of nodes) {
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+      for (const m of grid.get(key(n.cx + dx, n.cy + dy)) || []) {
+        if (m === n) continue;
+        const x = n.x - m.x, y = n.y - m.y, d2 = Math.max(x * x + y * y, 25);
+        if (d2 < size * size) { n.vx += x / d2 * 22 * heat; n.vy += y / d2 * 22 * heat; }
+      }
+    }
+    n.vx -= n.x * 0.0009 * heat; n.vy -= n.y * 0.0009 * heat;
+  }
+  for (const [a, b] of edges) {
+    const x = b.x - a.x, y = b.y - a.y, d = Math.hypot(x, y) || 1;
+    const pull = (d - 34) / d * 0.045 * heat / Math.sqrt(Math.min(a.links.length, b.links.length));
+    a.vx += x * pull; a.vy += y * pull; b.vx -= x * pull; b.vy -= y * pull;
+  }
+  for (const n of nodes) {
+    n.vx *= 0.6; n.vy *= 0.6;
+    n.x += Math.max(-15, Math.min(15, n.vx)); n.y += Math.max(-15, Math.min(15, n.vy));
+  }
+  heat *= 0.988;
+}
+
+function fit() {
+  if (!nodes.length) return;
+  const xs = nodes.map(n => n.x), ys = nodes.map(n => n.y);
+  const left = Math.min(...xs), right = Math.max(...xs), top = Math.min(...ys), bottom = Math.max(...ys);
+  view.k = Math.min(canvas.clientWidth / (right - left + 60), canvas.clientHeight / (bottom - top + 60), 2);
+  view.x = -(left + right) / 2; view.y = -(top + bottom) / 2;
+}
+
+function frame() {
+  if (heat > 0.02) {
+    step();
+    if (!touched) fit();
+    draw();
+    requestAnimationFrame(frame);
+  } else draw();
+}
+
+function resize() {
+  const ratio = window.devicePixelRatio || 1;
+  canvas.width = canvas.clientWidth * ratio; canvas.height = canvas.clientHeight * ratio;
+  if (!touched) fit();
+  draw();
+}
+
+const screenX = x => (x + view.x) * view.k + canvas.clientWidth / 2;
+const screenY = y => (y + view.y) * view.k + canvas.clientHeight / 2;
+
+function draw() {
+  const ratio = window.devicePixelRatio || 1;
+  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  ctx.clearRect(0, 0, canvas.clientWidth, canvas.clientHeight);
+  const near = selected ? new Set(selected.links.map(l => l.other)) : null;
+  ctx.lineWidth = 1;
+  for (const [a, b] of edges) {
+    ctx.strokeStyle = a === selected || b === selected ? '#e0a800' : '#d6d6da';
+    ctx.beginPath(); ctx.moveTo(screenX(a.x), screenY(a.y)); ctx.lineTo(screenX(b.x), screenY(b.y)); ctx.stroke();
+  }
+  const radius = Math.max(1.4, Math.min(7, 4 * view.k));
+  for (const n of nodes) {
+    const hit = !matches || matches.has(n);
+    ctx.fillStyle = n === selected ? '#f5c400' : near && near.has(n) ? '#111' : hit ? '#666' : '#ddd';
+    ctx.beginPath();
+    ctx.arc(screenX(n.x), screenY(n.y), n === selected || (matches && hit) ? radius * 1.7 : radius, 0, 7);
+    ctx.fill();
+  }
+}
+
+function show(n) {
+  selected = n;
+  const panel = $('panel');
+  panel.hidden = !n;
+  panel.replaceChildren();
+  if (n) {
+    const close = el('button', '×'); close.id = 'close'; close.onclick = () => show(null);
+    panel.append(close, el('h2', 'Placed ' + ago(n.created) + ' · ' + (Date.parse(n.created) ? new Date(n.created).toLocaleString() : '') + ' · recalled ' + n.used + '×'), el('p', n.text));
+    if (n.links.length) panel.append(el('h3', 'Connections'));
+    for (const link of n.links) {
+      const kind = link.type.replace('CONNECTION_TYPE_', '').replaceAll('_', ' ').toLowerCase();
+      const button = el('button', link.other.text, 'link');
+      button.prepend(el('b', (link.out ? 'leads to · ' : 'comes from · ') + kind + ' · ' + ago(link.other.created)));
+      button.onclick = () => { touched = true; view.x = -link.other.x; view.y = -link.other.y; show(link.other); };
+      panel.append(button);
+    }
+    if (n.events.length) panel.append(el('h3', 'Where it came from'));
+    for (const event of n.events) panel.append(el('p', event.text + ' (' + ago(event.at) + ')'));
+    panel.scrollTop = 0;
+  }
+  draw();
+}
+
+// Drag to pan, pinch or wheel to zoom, tap to open.
+const pointers = new Map();
+let moved = 0;
+function zoom(factor, px, py) {
+  const k = Math.max(0.03, Math.min(8, view.k * factor));
+  view.x += (px - canvas.clientWidth / 2) * (1 / k - 1 / view.k);
+  view.y += (py - canvas.clientHeight / 2) * (1 / k - 1 / view.k);
+  view.k = k; touched = true;
+}
+const local = e => { const r = canvas.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
+canvas.onpointerdown = e => { if (!pointers.size) moved = 0; pointers.set(e.pointerId, local(e)); canvas.setPointerCapture(e.pointerId); };
+canvas.onpointermove = e => {
+  if (!pointers.has(e.pointerId)) return;
+  const before = [...pointers.values()], was = pointers.get(e.pointerId), now = local(e);
+  pointers.set(e.pointerId, now);
+  moved += Math.hypot(now.x - was.x, now.y - was.y);
+  const after = [...pointers.values()];
+  if (after.length === 1) { view.x += (now.x - was.x) / view.k; view.y += (now.y - was.y) / view.k; if (moved > 6) touched = true; }
+  else {
+    const span = p => Math.hypot(p[0].x - p[1].x, p[0].y - p[1].y) || 1;
+    zoom(span(after) / span(before), (after[0].x + after[1].x) / 2, (after[0].y + after[1].y) / 2);
+    moved += 10;
+  }
+  draw();
+};
+canvas.onpointerup = e => {
+  const at = local(e);
+  pointers.delete(e.pointerId);
+  if (moved > 6 || pointers.size) return;
+  let best = null, distance = 18;
+  for (const n of nodes) {
+    const d = Math.hypot(screenX(n.x) - at.x, screenY(n.y) - at.y);
+    if (d < distance) { best = n; distance = d; }
+  }
+  show(best);
+};
+canvas.onpointercancel = e => pointers.delete(e.pointerId);
+canvas.onwheel = e => { e.preventDefault(); const p = local(e); zoom(Math.exp(-e.deltaY * 0.0015), p.x, p.y); draw(); };
+$('search').oninput = e => {
+  const query = e.target.value.trim().toLowerCase();
+  matches = query ? new Set(nodes.filter(n => n.text.toLowerCase().includes(query))) : null;
+  draw();
+};
+window.onresize = resize;
+
+let shown = '';
+async function refreshChat() {
+  const data = await api('/api/chat');
+  const signature = JSON.stringify([data.messages.at(-1), data.waiting]);
+  if (signature === shown) return;
+  shown = signature;
+  const log = $('log');
+  log.replaceChildren(...data.messages.map(m => {
+    const item = el('div', m.text, m.mine ? 'm mine' : 'm');
+    item.append(el('small', ago(m.at)));
+    return item;
+  }), ...data.waiting.map(text => { const item = el('div', text, 'm mine'); item.append(el('small', 'waiting…')); return item; }));
+  log.scrollTop = log.scrollHeight;
+}
+function tab(chat) {
+  $('chat').hidden = !chat; $('search').hidden = chat; $('stats').hidden = chat;
+  $('tabChat').className = chat ? 'on' : ''; $('tabMap').className = chat ? '' : 'on';
+  if (chat) { show(null); shown = ''; refreshChat().catch(fail); } else resize();
+}
+const fail = error => { $('stats').hidden = false; $('stats').textContent = error.message; };
+$('tabMap').onclick = () => tab(false);
+$('tabChat').onclick = () => tab(true);
+$('form').onsubmit = async e => {
+  e.preventDefault();
+  const text = $('text').value.trim();
+  if (!text) return;
+  try { await api('/api/chat', { text }); $('text').value = ''; await refreshChat(); } catch (error) { alert(error.message); }
+};
+setInterval(() => { if (!$('chat').hidden && !document.hidden) refreshChat().catch(fail); }, 3000);
+api('/api/graph').then(load).catch(fail);
+</script>
+</html>

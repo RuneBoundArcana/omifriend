@@ -6,6 +6,7 @@ import logging
 import os
 import sys
 from pathlib import Path
+from typing import Optional, Tuple
 
 import anthropic
 
@@ -19,6 +20,26 @@ def _env(name: str) -> str:
     if not value:
         sys.exit(f'Set {name} first (see .env.example)')
     return value
+
+
+def _number(name: str, default: float) -> float:
+    try:
+        return float(os.environ.get(name, '').strip() or default)
+    except ValueError:
+        sys.exit(f'{name} must be a number')
+
+
+def _quiet_hours(value: str) -> Optional[Tuple[int, int]]:
+    """``22-8`` means no unprompted messages from 22:00 to 08:00, server local time (set TZ)."""
+    if not value.strip():
+        return None
+    try:
+        start, end = (int(part) for part in value.split('-'))
+        if not (0 <= start < 24 and 0 <= end < 24):
+            raise ValueError
+    except ValueError:
+        sys.exit('FRIEND_QUIET_HOURS looks like 22-8')
+    return start, end
 
 
 def _omi() -> Omi:
@@ -40,6 +61,8 @@ def main() -> None:
     save.add_argument('file')
     commands.add_parser('chat', help='talk in the terminal, without Omi')
     commands.add_parser('connect', help='point Omi button presses at this service')
+    ping = commands.add_parser('ping', help='send one test message to your phone through Omi')
+    ping.add_argument('text', nargs='?', default='Testing: can you see this?')
     serve = commands.add_parser('serve', help='run the web service')
     serve.add_argument('--port', type=int, default=8000)
     args = parser.parse_args()
@@ -60,6 +83,16 @@ def main() -> None:
         target.touch(mode=0o600)
         target.write_text(json.dumps(store.export_state(), ensure_ascii=False), encoding='utf-8')
         print(f'Wrote {target}')
+        return
+
+    if args.command == 'ping':
+        status = _omi().post_message(args.text)
+        meaning = {200: 'Sent. Check your phone.', 429: 'Omi limit reached (10 an hour). Try later.'}
+        print(
+            meaning.get(
+                status, f'Omi refused it (HTTP {status}). Check OMI_APP_ID, its key, and that the app is installed.'
+            )
+        )
         return
 
     brain = Brain(store, os.environ.get('FRIEND_MODEL') or 'claude-opus-5-6')
@@ -100,8 +133,19 @@ def main() -> None:
 
         omi = _omi()
         proactive = os.environ.get('FRIEND_PROACTIVE', '').lower() == 'true'
-        worker = Worker(store, brain, omi, proactive=proactive)
-        app = create_app(store, worker, uid=omi.uid, token=_env('FRIEND_WEBHOOK_TOKEN'))
+        worker = Worker(
+            store,
+            brain,
+            omi,
+            proactive=proactive,
+            gap_seconds=_number('FRIEND_PROACTIVE_MINUTES', 30) * 60,
+            quiet_hours=_quiet_hours(os.environ.get('FRIEND_QUIET_HOURS', '')),
+            check_in_hours=_number('FRIEND_CHECKIN_HOURS', 0),
+        )
+        view_token = os.environ.get('FRIEND_VIEW_TOKEN', '').strip()
+        if view_token and len(view_token) < 16:
+            sys.exit('FRIEND_VIEW_TOKEN must be at least 16 characters: it guards all your memories')
+        app = create_app(store, worker, uid=omi.uid, token=_env('FRIEND_WEBHOOK_TOKEN'), view_token=view_token)
         # No access log: the transcript URL carries the token.
         uvicorn.run(app, host='0.0.0.0', port=args.port, access_log=False)
 

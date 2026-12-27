@@ -1,6 +1,7 @@
 """The friend's voice and memory keeping, done by Claude."""
 
 import json
+from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 import anthropic
@@ -47,6 +48,14 @@ REFLECTION_SCHEMA = {
 }
 
 
+CHECK_IN_SCHEMA = {
+    'type': 'object',
+    'additionalProperties': False,
+    'required': ['say'],
+    'properties': {'say': {'type': 'string'}},
+}
+
+
 class BrainError(Exception):
     """Claude gave no usable answer; the caller retries later."""
 
@@ -90,6 +99,7 @@ class Brain:
                 lines.append(f'{when} {who}: {event["textData"][:EVENT_CHARS]}')
         recent = '\n'.join(lines)
         context = (
+            f'<now>{datetime.now().astimezone():%A %Y-%m-%d %H:%M %Z}</now>\n'
             f'<how_you_feel>\n{self.store.get("interiority", "")}\n</how_you_feel>\n'
             f'<memories>\n{memories}\n</memories>\n<memory_links>\n{links}\n</memory_links>\n'
             f'<recent>\n{recent}\n</recent>'
@@ -151,3 +161,19 @@ class Brain:
         if result['interiority']:
             self.store.set('interiority', result['interiority'])
         return result['say'].strip()
+
+    def check_in(self, hours_quiet: float) -> str:
+        """After a quiet stretch, what the friend wants to text first. '' means leave them be."""
+        recent = ' '.join(e.get('textData') or e.get('overheardSummaryText') or '' for _, e in self.store.events(5))
+        context, _ = self._context(recent)
+        raw = self._ask(
+            f'{context}\n\nIt has been about {hours_quiet:.0f} hours since you heard from your user. '
+            'say: a short text to send them now, if you have something real to say, such as following up on '
+            'something from your memories. Otherwise an empty string.',
+            8000,
+            {'effort': 'low', 'format': {'type': 'json_schema', 'schema': CHECK_IN_SCHEMA}},
+        )
+        try:
+            return json.loads(raw)['say'].strip()
+        except (json.JSONDecodeError, KeyError) as error:
+            raise BrainError('Claude returned malformed JSON') from error

@@ -16,6 +16,7 @@ from typing import Any, Dict, Iterable, List, Optional
 CONNECTION_TYPES = tuple(
     f'CONNECTION_TYPE_{name}' for name in ('CHANGED', 'SAME_TOPIC', 'CAUSE', 'REACT', 'REASON', 'HINDERED_BY', 'WANT')
 )
+WEB_PREFIX = 'web:'
 ACTIVE_EVENTS = 50
 HISTORY_EVENTS = 1000
 
@@ -108,7 +109,7 @@ class Store:
                 self.set('webhook_secret', secret)
 
     def export_state(self) -> Dict[str, Any]:
-        own_keys = ('webhook_secret', 'last_proactive')
+        own_keys = ('webhook_secret', 'last_proactive', 'last_checkin', 'last_activity')
         state = {k: json.loads(v) for k, v in self._rows('SELECT key, value FROM meta') if k not in own_keys}
         # As in the source format, the history holds what came before the active events.
         events = [{'index': str(i), 'chatEvent': e} for i, e in self.events(HISTORY_EVENTS + ACTIVE_EVENTS)]
@@ -184,7 +185,8 @@ class Store:
     def finish_prompt(self, prompt_id: str, reply: str) -> None:
         with self._lock, self._db:
             self._db.execute("UPDATE inbox SET status = 'done' WHERE id = ?", (prompt_id,))
-            self._db.execute('INSERT INTO outbox (text) VALUES (?)', (reply,))
+            if not prompt_id.startswith(WEB_PREFIX):  # The private page reads replies from the history.
+                self._db.execute('INSERT INTO outbox (text) VALUES (?)', (reply,))
 
     def retry_prompt(self, prompt_id: str, delay: float, give_up: bool) -> None:
         self._write(
@@ -193,6 +195,11 @@ class Store:
             time.time() + delay,
             prompt_id,
         )
+
+    def waiting(self) -> List[str]:
+        """What was typed on the private page and has no reply yet."""
+        sql = "SELECT text FROM inbox WHERE status = 'new' AND id LIKE ? ORDER BY rowid"
+        return [row[0] for row in self._rows(sql, WEB_PREFIX + '%')]
 
     def queue_message(self, text: str) -> None:
         self._write('INSERT INTO outbox (text) VALUES (?)', text)

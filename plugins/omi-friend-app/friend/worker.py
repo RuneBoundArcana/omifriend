@@ -3,6 +3,8 @@
 import logging
 import threading
 import time
+from datetime import datetime
+from typing import Optional, Tuple
 
 from friend.brain import Brain
 from friend.omi import Omi
@@ -17,16 +19,36 @@ RATE_LIMIT_WAIT = 600
 PROACTIVE_GAP = 1800
 
 
+def in_quiet_hours(quiet: Optional[Tuple[int, int]], hour: int) -> bool:
+    if quiet is None:
+        return False
+    start, end = quiet
+    return start <= hour < end if start <= end else hour >= start or hour < end
+
+
 def _backoff(attempts: int) -> float:
     return min(30 * 2**attempts, 1800)
 
 
 class Worker:
-    def __init__(self, store: Store, brain: Brain, omi: Omi, *, proactive: bool = False):
+    def __init__(
+        self,
+        store: Store,
+        brain: Brain,
+        omi: Omi,
+        *,
+        proactive: bool = False,
+        gap_seconds: float = PROACTIVE_GAP,
+        quiet_hours: Optional[Tuple[int, int]] = None,
+        check_in_hours: float = 0,
+    ):
         self.store = store
         self.brain = brain
         self.omi = omi
         self.proactive = proactive
+        self.gap_seconds = gap_seconds
+        self.quiet_hours = quiet_hours
+        self.check_in_hours = check_in_hours
         self.wake = threading.Event()
         self._stop = threading.Event()
         self._reflect_after = 0.0
@@ -60,6 +82,7 @@ class Worker:
     def tick(self) -> None:
         self._answer()
         self._reflect()
+        self._check_in()
         self._send()
 
     def _answer(self) -> None:
@@ -77,6 +100,7 @@ class Worker:
                 self.store.queue_message('I heard you, but I could not answer that one. Try me again.')
             return
         self.store.finish_prompt(prompt_id, reply)
+        self.store.set('last_activity', time.time())
         self.store.hear(f'chat:{prompt_id}', f'User said to you: {text}\nYou answered: {reply}')
 
     def _reflect(self) -> None:
@@ -97,10 +121,40 @@ class Worker:
             return
         self._reflect_failures = 0
         self.store.heard_done(key for key, _ in batch)
-        if say and self.proactive and time.time() - self.store.get('last_proactive', 0) >= PROACTIVE_GAP:
+        self._speak_first(say)
+
+    def _may_speak_first(self) -> bool:
+        return (
+            self.proactive
+            and not in_quiet_hours(self.quiet_hours, datetime.now().hour)
+            and time.time() - self.store.get('last_proactive', 0) >= self.gap_seconds
+        )
+
+    def _speak_first(self, say: str) -> None:
+        if say and self._may_speak_first():
             self.store.set('last_proactive', time.time())
             self.store.add_event(textData=say)
             self.store.queue_message(say)
+
+    def _check_in(self) -> None:
+        """Reach out after a long quiet, at most once per quiet stretch of ``check_in_hours``."""
+        if not self.check_in_hours or not self._may_speak_first():
+            return
+        now = time.time()
+        last = self.store.get('last_activity')
+        if last is None:
+            self.store.set('last_activity', now)
+            return
+        wait = self.check_in_hours * 3600
+        if now - last < wait or now - self.store.get('last_checkin', 0) < wait:
+            return
+        self.store.set('last_checkin', now)  # Before asking, so a failure does not repeat every tick.
+        try:
+            say = self.brain.check_in((now - last) / 3600)
+        except Exception as error:
+            logger.warning('check-in failed: %s', type(error).__name__)
+            return
+        self._speak_first(say)
 
     def _send(self) -> None:
         item = self.store.next_message()

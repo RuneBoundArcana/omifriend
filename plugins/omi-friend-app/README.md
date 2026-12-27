@@ -5,6 +5,8 @@ talking to it through Omi hardware. You run your own copy, so your friend's data
 
 - **Press the button and speak:** your friend answers in the Omi main chat, with a notification.
 - **Wear it:** your friend hears the live transcript and keeps forming memories.
+- **Open your private page:** a zoomable map of every memory, and a chat where you can type.
+- **Let it text first:** unprompted messages arrive in the Omi app on your phone.
 
 Replies are written by Claude, so the state file's contents and what Omi hears are sent to Anthropic.
 The default model, `claude-opus-5-6`, needs 30-day data retention on your Anthropic account.
@@ -12,7 +14,7 @@ The default model, `claude-opus-5-6`, needs 30-day data retention on your Anthro
 ## Limits
 
 - Omi accepts **10 messages an hour** from an app. Extra replies wait and arrive later.
-- You talk by pressing the button. Text **typed** into Omi chat does not reach your friend.
+- Text **typed** into Omi chat does not reach your friend. Press the button, or type on your private page.
 - Replies are text, not speech.
 - The original app's prompts are not in a state file, so the personality is rebuilt from the memories and
   messages. It will be close, not identical.
@@ -62,6 +64,25 @@ python -m friend connect    # once, in a second terminal: sends button presses h
 
 `serve` needs all the `OMI_*` values; for the first start, before the app exists, any placeholder works for
 `OMI_APP_ID` and `OMI_APP_API_KEY`. Restart it after filling in the real ones.
+
+## Memory map and chat
+
+Set `FRIEND_VIEW_TOKEN`, restart, and open `PUBLIC_URL/#YOUR_TOKEN` in Safari on your iPhone. Use Share >
+Add to Home Screen to keep it like an app.
+
+- **Map:** pinch or scroll to zoom, drag to move, tap a bubble to read it, see how long ago it was placed,
+  and follow its links. Search finds bubbles by words.
+- **Chat:** type to your friend. These replies do not count against Omi's hourly limit and do not send a
+  notification.
+
+Anyone with that link can read every memory. Do not share it, and change the token if it leaks.
+
+## Messages to your phone
+
+Check the path first: `python -m friend ping` should make your iPhone buzz. Then set
+`FRIEND_PROACTIVE=true`. Your friend may speak up after hearing something, and, if `FRIEND_CHECKIN_HOURS`
+is above 0, after a long silence. `FRIEND_PROACTIVE_MINUTES` and `FRIEND_QUIET_HOURS` keep it polite.
+Allow notifications for Omi in iOS settings.
 
 ## Keep a copy
 
