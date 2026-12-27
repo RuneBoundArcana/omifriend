@@ -50,8 +50,8 @@ def create_app(store: Store, worker: Worker, *, uid: str, token: str, start_work
 
     @app.get('/.well-known/omi-tools.json')
     def manifest() -> Dict[str, Any]:
-        """Lets the Omi app post this friend's messages into its own chat."""
-        return {'tools': [], 'chat_messages': {'enabled': True, 'target': 'app', 'notify': True}}
+        """Lets the friend's messages into the Omi main chat, where button presses are saved."""
+        return {'tools': [], 'chat_messages': {'enabled': True, 'target': 'main', 'notify': True}}
 
     @app.post('/webhook/voice')
     async def voice(request: Request) -> Dict[str, bool]:

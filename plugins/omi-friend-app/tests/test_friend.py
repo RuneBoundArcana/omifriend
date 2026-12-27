@@ -133,6 +133,11 @@ def _app(store, claude, omi):
     return worker, TestClient(create_app(store, worker, uid='u', token='tok', start_worker=False))
 
 
+def test_replies_go_to_the_chat_that_holds_button_presses(store):
+    _, client = _app(store, FakeClaude(), FakeOmi())
+    assert client.get('/.well-known/omi-tools.json').json()['chat_messages']['target'] == 'main'
+
+
 def test_button_press_is_answered_once_in_omi(store):
     store.set('webhook_secret', 'whsec_x')
     omi = FakeOmi()

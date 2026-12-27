@@ -3,7 +3,7 @@
 Load an AI friend's exported state (memories, links between them, chat history, inner monologue) and keep
 talking to it through Omi hardware. You run your own copy, so your friend's data stays with you.
 
-- **Press the button and speak:** your friend answers in the Omi chat, with a notification.
+- **Press the button and speak:** your friend answers in the Omi main chat, with a notification.
 - **Wear it:** your friend hears the live transcript and keeps forming memories.
 
 Replies are written by Claude, so the state file's contents and what Omi hears are sent to Anthropic.
@@ -43,7 +43,7 @@ computer. Put the address in `PUBLIC_URL`.
 ## 3. Set up Omi
 
 1. **Your user id** goes in `OMI_UID`.
-2. **A private app** (Omi app > Apps > Create app), with the *external integration* capability:
+2. **A private app named after your friend** (Omi app > Apps > Create app), with the *external integration* capability:
    - Trigger: *transcript processed*
    - Webhook URL: `PUBLIC_URL/webhook/transcript?token=YOUR_FRIEND_WEBHOOK_TOKEN`
    - Chat tools manifest URL: `PUBLIC_URL/.well-known/omi-tools.json`
