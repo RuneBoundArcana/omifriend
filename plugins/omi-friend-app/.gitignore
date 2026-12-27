@@ -1,0 +1,6 @@
+# A friend's state holds private conversations. None of it belongs in git.
+data/
+*.db
+*.db-*
+*state*.json
+.env
