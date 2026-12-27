@@ -2,5 +2,6 @@
 data/
 *.db
 *.db-*
-*state*.json
+# No JSON belongs in this folder, so any friend file dropped here stays out of git.
+*.json
 .env
